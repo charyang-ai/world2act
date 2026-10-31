@@ -64,7 +64,9 @@ else:
     print("flash_attn_2 not available")
     flash_attn_varlen_func = None
 
-assert is_flash_attn_2_available(), "flash_attn_2 not available. run pip install flash_attn"
+# ROCm/gfx1100: the released T5 Video2World path does not construct this Qwen stack.
+# FlashAttention wheels are CUDA-only, so leave the kernels unset instead of
+# refusing to import the module.
 
 logger = logging.get_logger(__name__)
 

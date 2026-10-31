@@ -1,77 +1,55 @@
-# World2Act: Latent Post-Training from World Model Dynamics
+# World2Act on one W7900
 
-World2Act learns action representations from world-model dynamics. This repository contains the AMD/ROCm implementation built on NVIDIA Cosmos Predict2.
+Radeon reproduction of [andvg3/World2Act](https://github.com/andvg3/World2Act) (Apache-2.0). NVIDIA copyright notices in the upstream sources are unchanged. The original training notes remain under `documentations/`.
 
-## Released
+World2Act learns an action latent from a frozen video world model. This release contains world-model fine-tuning and Stage-1 Action VAE training. VLA post-training, the authors' simulation data, and their private checkpoints are not included. The GPU path in the upstream cleanup was not run. The check below is that path, on one card.
 
-- [x] WM pretraining / fine-tuning code
-- [x] Stage 1: Action VAE training with a frozen world model
-- [ ] Post-train VLAs — coming in a future release
+## What was verified
 
-## Data availability
+One AMD Radeon Pro W7900D (gfx1100, 48 GiB). Container image `rocm/pytorch:rocm7.14_ubuntu24.04_py3.12_pytorch_release_2.11.0`. One render node only, plus `HIP_VISIBLE_DEVICES=0` and `ROCR_VISIBLE_DEVICES=0`.
 
-The data was collected by the World2Act authors. The simulation data used for world-model fine-tuning will be published later. The post-training dataset will also be released later. This release includes training and inference code; datasets and private model checkpoints are not bundled.
+`examples.video2world_robocasa` with the public Cosmos-Predict2-2B-Video2World `model-480p-16fps.pt` checkpoint, prompt `pick the mango from the cabinet`, guardrail and prompt refiner off. The pipeline ran 35/35 sampling steps and wrote a 968 KiB mp4. Log line: `Video generation completed successfully`. See `results/VERIFY.md` and `results/robocasa.mp4`.
 
-## Get started
+14B does not fit this card. A full training run was not the check. Stage 1 still needs paired actions the release does not ship.
 
-1. Prepare the [AMD/ROCm environment](documentations/setup_rocm.md).
-2. Prepare local videos, text embeddings, and the appropriate checkpoints using the [training guide](documentations/world2act_training.md).
-3. Choose world-model fine-tuning or Stage 1 Action VAE training.
-4. Run [RoboCasa, LIBERO, or real-world Franka inference](documentations/world2act_inference.md).
+## Single-card run
 
-## Two training modes
-
-| Mode | What is trained? | Inputs |
-| --- | --- | --- |
-| World-model fine-tuning (`wm`, default) | World-model denoising network | Simulation videos and text embeddings |
-| Stage 1 (`action_vae`) | Action VAE and video bridger, with the world model frozen | Videos, text embeddings, and matching robot actions |
-
-World-model fine-tuning uses the original experiment name:
+Use the image's PyTorch (`2.11.0+rocm7.14.0`). Do not install a CUDA torch, and do not `uv sync --extra cu126`. Pin `rocm-sdk-devel==7.14.0` if you build extensions. TheRock keeps `libamdhip64` and `libroctx64` inside the Python prefix, so Apex's JIT link needs them on both paths:
 
 ```bash
-export WORLD2ACT_DATASET_DIR="/path/to/local/simulation_dataset"
-export WM_CHECKPOINT="/path/to/local/world_model.pt"
-EXP=predict2_video2world_training_2b_groot_gr1_480
-
-torchrun --nproc_per_node=1 --master_port=12341 -m scripts.train \
-  --config=cosmos_predict2/configs/base/config.py \
-  --training_mode wm \
-  -- experiment="${EXP}" \
-  model.config.model_manager_config.dit_path="$WM_CHECKPOINT"
+export HIP_VISIBLE_DEVICES=0
+export ROCR_VISIBLE_DEVICES=0
+export LD_LIBRARY_PATH="/opt/venv/lib/python3.12/site-packages/_rocm_sdk_core/lib:/opt/venv/lib/python3.12/site-packages/_rocm_sdk_devel/lib:${LD_LIBRARY_PATH:-}"
+export LIBRARY_PATH="/opt/venv/lib/python3.12/site-packages/_rocm_sdk_core/lib:/opt/venv/lib/python3.12/site-packages/_rocm_sdk_devel/lib:${LIBRARY_PATH:-}"
+export NVTE_FUSED_ATTN=0
+export PYTHONPATH=/path/to/World2Act
+export COSMOS_PREDICT2_ARGS="--checkpoints /path/to/checkpoints"
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
 ```
 
-For Stage 1, select `--training_mode action_vae` and provide the action dataset:
+Put `model-480p-16fps.pt` and `tokenizer/tokenizer.pth` under `checkpoints/nvidia/Cosmos-Predict2-2B-Video2World/`, and T5-11B under `checkpoints/google-t5/t5-11b/`. From that checkpoints root:
 
 ```bash
-export WORLD2ACT_DATASET_DIR="/path/to/local/paired_video_dataset"
-export ACTION_DATA_ROOT="/path/to/local/action_dataset"
-export WM_CHECKPOINT="/path/to/local/fine_tuned_world_model.pt"
-EXP=predict2_video2world_training_2b_groot_gr1_480
-
-torchrun --nproc_per_node=1 --master_port=12341 -m scripts.train \
-  --config=cosmos_predict2/configs/base/config.py \
-  --training_mode action_vae \
-  --action_dataset simpler_env \
-  --action_data_root "$ACTION_DATA_ROOT" \
-  --action_output_dir checkpoints/action_vae \
-  -- experiment="${EXP}" \
-  model.config.model_manager_config.dit_path="$WM_CHECKPOINT" \
-  job.group=stage1_action_vae
+python -m examples.video2world_robocasa \
+  --model_size 2B --gr00t_variant droid \
+  --dit_path checkpoints/nvidia/Cosmos-Predict2-2B-Video2World/model-480p-16fps.pt \
+  --prompt "pick the mango from the cabinet" \
+  --input_path smoke/first_frame.png \
+  --prompt_prefix "" --disable_guardrail \
+  --save_path output/robocasa.mp4 --gpu_index 0
 ```
 
-Stage 1 currently uses one GPU per run. See the [full training instructions](documentations/world2act_training.md) for data formats, other action loaders, checkpoint formats, and configuration overrides. VLA post-training is not part of this release.
+The conditioning image used here was 832×480. The pipeline resizes 16:9 480p to 432×768.
 
-## Inference
+## What changed for gfx1100
 
-The [inference guide](documentations/world2act_inference.md) documents all four entry points:
+- `cosmos_predict2/module/attention.py`: ROCm builds have an empty `torch.version.cuda`, so capability used to come back as 0. gfx1100 reports 11.0. Half-precision SDPA keeps flash, memory-efficient, and math. Requesting the cuDNN backend aborts instead of falling through.
+- Transformer Engine 2.10 (ROCm tag) is built from source for `gfx1100` with fused attention off (`NVTE_FUSED_ATTN=0`, `NVTE_FUSED_ATTN_CK=0`, `NVTE_FUSED_ATTN_AOTRITON=0`). Grouped GEMM's Composable Kernel headers are not in that build; `radeon/ck_grouped_gemm_stub.cpp` returns false and hipBLASLt takes the grouped path. `pybind11` has to be installed before the build.
+- `imaginaire/networks/qwen2_5_vl.py`: the flash-attn assert ran at import, including on the T5 path that never constructs Qwen. The module imports without the CUDA wheel.
+- `examples/world2act_inference.py`: on ROCm, cuDNN benchmark stays off and T5-11B is offloaded. `imaginaire/auxiliary/text_encoder.py` sends token ids to the module's live device, because the offload flag moves the weights after construction and the old `self.device` string stayed `"cpu"`.
+- `cosmos_predict2/tokenizers/tokenizer.py`: a 96-channel causal conv on an 18×434×770 bf16 volume materializes a 25.6 GiB im2col (`Cin * 27 * Tout * Hout * Wout * 2`). The previous layer's buffer is still reserved, so those convs call `empty_cache()` first. `cosmos_predict2/pipelines/video2world.py` also clears the cache after T5 returns to the host and before the VAE encode.
 
-- `examples.video2world_robocasa` — sequential RoboCasa atomic actions
-- `examples.video2world_robocasa_cp` — RoboCasa full-task generation
-- `examples.video2world_libero` — sequential LIBERO atomic actions
-- `examples.video2world_gr00t_franka_realworld` — real-world Franka demos
+## Not verified
 
-Inputs, checkpoints, output directories, and GPU partitioning are explicit command-line options. All `.pt` files remain excluded from Git.
-
-## Acknowledgments and license
-
-This implementation builds on [NVIDIA Cosmos Predict2](https://github.com/nvidia-cosmos/cosmos-predict2). Existing NVIDIA copyright notices, [LICENSE](LICENSE), and [ATTRIBUTIONS.md](ATTRIBUTIONS.md) are retained. Upstream Cosmos examples and documentation remain available for reference; their CUDA setup instructions are separate from the AMD workflow above.
+World-model fine-tuning and Stage-1 Action VAE training. Both entry points are unchanged aside from the attention dispatch they share. They need the authors' data.

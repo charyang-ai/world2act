@@ -886,6 +886,10 @@ class Video2WorldPipeline(BasePipeline):
 
     @torch.no_grad()
     def encode(self, state: torch.Tensor) -> torch.Tensor:
+        # T5-11B's embedding pass leaves a large caching-allocator reservation.
+        # Give it back before the causal 3D VAE, whose MIOpen workspace is bursty.
+        if state.is_cuda:
+            torch.cuda.empty_cache()
         return self.tokenizer.encode(state) * self.sigma_data
 
     @staticmethod

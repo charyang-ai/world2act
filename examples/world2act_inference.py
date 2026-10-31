@@ -154,12 +154,16 @@ def setup_pipeline(args):
     )
     misc.set_random_seed(seed=args.seed, by_rank=True)
     torch.backends.cudnn.deterministic = False
-    torch.backends.cudnn.benchmark = True
+    # gfx1100: leave the benchmark search off. The large allocation is the
+    # explicit im2col of the full-resolution causal conv, released in the
+    # tokenizer. T5-11B stays on the host except while embedding the prompt.
+    torch.backends.cudnn.benchmark = False if torch.version.hip else True
     torch.backends.cudnn.allow_tf32 = True
     torch.backends.cuda.matmul.allow_tf32 = True
     return Video2WorldPipeline.from_config(
         config=config, dit_path=dit_path, device="cuda", torch_dtype=torch.bfloat16,
         load_ema_to_reg=args.load_ema, load_prompt_refiner=False,
+        offload_text_encoder=bool(torch.version.hip),
     )
 
 

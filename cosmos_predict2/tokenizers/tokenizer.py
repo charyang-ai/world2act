@@ -50,7 +50,23 @@ class CausalConv3d(nn.Conv3d):
             x = torch.cat([cache_x, x], dim=2)
             padding[4] -= cache_x.shape[2]
         x = F.pad(x, padding)
-
+        # gfx1100's conv3d falls back to an explicit GEMM and materializes the
+        # whole im2col. A 96x18x434x770 bf16 volume asks for 25.6 GiB. The
+        # previous layer's buffer is still sitting in the caching allocator,
+        # so hand it back before this one.
+        if torch.version.hip and x.is_cuda:
+            kt, kh, kw = self.weight.shape[2:]
+            t, h, w = x.shape[-3:]
+            cols = (
+                self.weight.shape[1]
+                * kt * kh * kw
+                * max(t - kt + 1, 1)
+                * max(h - kh + 1, 1)
+                * max(w - kw + 1, 1)
+                * x.element_size()
+            )
+            if cols > 4 * 1024**3:
+                torch.cuda.empty_cache()
         return super().forward(x)
 
 

@@ -71,15 +71,18 @@ except ModuleNotFoundError:
 
 def get_device_cc(device) -> int:
     """
-    Returns the compute capability of a given torch device if it's a CUDA device, otherwise returns 0.
+    Returns the compute capability of a given torch device if it's a CUDA or ROCm device, otherwise returns 0.
+
+    ROCm PyTorch keeps the cuda device string but leaves torch.version.cuda empty.
+    gfx1100 (W7900) reports capability 11.0, which is 110 in the SmXXX format.
 
     Args:
         device: torch device.
 
     Returns:
-        device_cc (int): compute capability in the SmXXX format (i.e. 90 for Hopper).
+        device_cc (int): compute capability in the SmXXX format (i.e. 90 for Hopper, 110 for gfx1100).
     """
-    if torch.cuda.is_available() and torch.version.cuda and device.type == "cuda":
+    if torch.cuda.is_available() and device.type == "cuda" and (torch.version.cuda or torch.version.hip):
         major, minor = torch.cuda.get_device_capability(device)
         return major * 10 + minor
     return 0
@@ -127,7 +130,16 @@ def attention(
         # If Blackwell or Hopper (SM100 or SM90), cuDNN has native FMHA kernels. The Hopper one is
         # not always as fast as Flash Attention 3, but when Flash Attention is unavailable, it's
         # still a far better choice than Flash Attention 2 (Ampere).
-        if compute_cap in [90, 100] and is_half:
+        # ROCm builds have no cuDNN attention. On gfx1100, requesting it aborts
+        # instead of falling through, so keep flash, mem-efficient, and math.
+        if torch.version.hip and is_half:
+            SDPA_BACKENDS = [
+                SDPBackend.FLASH_ATTENTION,
+                SDPBackend.EFFICIENT_ATTENTION,
+                SDPBackend.MATH,
+            ]
+            BEST_SDPA_BACKEND = SDPBackend.FLASH_ATTENTION
+        elif compute_cap in [90, 100] and is_half:
             SDPA_BACKENDS = [
                 SDPBackend.CUDNN_ATTENTION,
                 SDPBackend.FLASH_ATTENTION,
